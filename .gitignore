@@ -9,3 +9,5 @@ data/
 *.csv
 *.zip
 *.json
+
+!.claude/settings.json
