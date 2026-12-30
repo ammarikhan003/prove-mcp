@@ -18,13 +18,13 @@ and is only blocked by whatever session flag the connecting client
 happens to set.
 
 Requires a live Postgres with the mcp_agent role set up per
-sql/audit_schema.sql's role template (SELECT-only on the data schemas).
+sql/bootstrap_roles.sql (SELECT-only on the data schemas).
 Skipped unless both AGENT_DATABASE_URL (the role under test) and
 TEST_SUPERUSER_DATABASE_URL (a privileged connection, used only to create
 and drop a scratch table) are set -- e.g.:
 
-    AGENT_DATABASE_URL=postgresql://mcp_agent:...@localhost:5433/prove \\
-    TEST_SUPERUSER_DATABASE_URL=postgresql://postgres@localhost:5433/prove \\
+    AGENT_DATABASE_URL=postgresql://mcp_agent:...@localhost:5434/prove \\
+    TEST_SUPERUSER_DATABASE_URL=postgresql://postgres:postgres@localhost:5434/prove \\
     pytest tests/test_agent_role_privileges.py
 """
 

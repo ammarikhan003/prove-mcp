@@ -58,6 +58,18 @@ Postgres roles for itself, so without this step there is no `mcp_agent` /
 you'd end up (as this repo's own dev setup briefly did) pointing both
 pools at a superuser instead:
 
+For local development, `compose.yaml` runs PostgreSQL 16 on port 5434
+(5433 is often taken), with database `prove` and superuser
+`postgres` / `postgres`. It needs Docker and, on the host, `psql`:
+
+```bash
+docker compose up -d --wait
+SUPERUSER_DATABASE_URL="postgresql://postgres:postgres@localhost:5434/prove"
+```
+
+Against your own server, set `SUPERUSER_DATABASE_URL` to a superuser
+connection to the target database instead.
+
 ```bash
 # 1. Schema + audit table (idempotent -- safe to re-run)
 psql "$SUPERUSER_DATABASE_URL" -f sql/audit_schema.sql
@@ -65,20 +77,46 @@ psql "$SUPERUSER_DATABASE_URL" -f sql/audit_schema.sql
 # 2. The two roles the app authenticates as, with exactly the grants each
 #    needs (also idempotent -- safe to re-run, e.g. to rotate a password)
 psql "$SUPERUSER_DATABASE_URL" \
-  -v agent_password="'<pick a real password>'" \
-  -v audit_writer_password="'<pick a real password>'" \
+  -v agent_password='<agent password>' \
+  -v audit_writer_password='<audit writer password>' \
   -f sql/bootstrap_roles.sql
 ```
+
+The quotes around each password are only shell quoting. Don't add a
+second, inner pair (older versions of this README said
+`"'<password>'"`): the script now quotes the value itself, so inner quotes
+would become part of the password. A password containing a quote or a
+space is fine.
+
+Step 2 is all or nothing. It stops at the first error, exits non-zero and
+rolls back, so a failure leaves no half-configured roles. A missing or
+empty password is an error.
+
+The same steps in PowerShell (on Windows, without `&&`):
+
+```powershell
+docker compose up -d --wait
+$env:SUPERUSER_DATABASE_URL = "postgresql://postgres:postgres@localhost:5434/prove"
+psql $env:SUPERUSER_DATABASE_URL -f sql/audit_schema.sql
+psql $env:SUPERUSER_DATABASE_URL -v agent_password=<agent password> -v audit_writer_password=<audit writer password> -f sql/bootstrap_roles.sql
+```
+
+Windows PowerShell 5.1 mangles quotes inside arguments passed to programs
+like `psql`, so in PowerShell pick passwords without quotes or spaces, or
+use bash.
 
 Then set environment variables using the *same* passwords (see
 [`.env.example`](.env.example)):
 
 ```bash
-export AGENT_DATABASE_URL="postgresql://mcp_agent:<agent password>@host:5432/appdb"
-export AUDIT_DATABASE_URL="postgresql://mcp_audit_writer:<audit writer password>@host:5432/appdb"
+export AGENT_DATABASE_URL="postgresql://mcp_agent:<agent password>@localhost:5434/prove"
+export AUDIT_DATABASE_URL="postgresql://mcp_audit_writer:<audit writer password>@localhost:5434/prove"
 export ALLOWED_SCHEMAS="public"
 export AUDIT_AUTO_MIGRATE="false"   # mcp_audit_writer has no CREATE -- step 1 already did this
 ```
+
+A password containing characters such as `@`, `:`, `/` or a space must be
+percent-encoded in these URLs (a space is `%20`).
 
 Run the server (stdio transport, for use from an MCP client / agent
 harness):
@@ -126,6 +164,28 @@ doing all the work and the role's own grants were never actually tested).
 It's skipped unless `AGENT_DATABASE_URL` and `TEST_SUPERUSER_DATABASE_URL`
 (privileged, used only to create/drop a scratch table) are both set -- see
 the file's docstring for the exact invocation.
+
+`tests/test_bootstrap_roles.py` runs the real `psql` against the real
+setup scripts. It checks that the roles are created, that the script can
+be re-run with a new password (the old one then fails), that a password
+with a quote works and a wrong one is refused, and that a failure or a
+missing/empty password exits non-zero and changes nothing. Passwords are
+checked by connecting from the host, because inside the container
+Postgres trusts local connections. Each test uses its own scratch
+database and drops it afterwards. These tests refuse to run against
+anything but `localhost:5434`.
+
+To run everything against the Compose database after following "Setup":
+
+```bash
+export TEST_SUPERUSER_DATABASE_URL="postgresql://postgres:postgres@localhost:5434/prove"
+export AGENT_DATABASE_URL="postgresql://mcp_agent:<agent password>@localhost:5434/prove"
+pytest -rs   # nothing should be skipped
+```
+
+`TEST_SUPERUSER_DATABASE_URL` must connect as the same superuser that ran
+step 2. The privilege test's scratch table only becomes readable by
+`mcp_agent` through that superuser's `ALTER DEFAULT PRIVILEGES`.
 
 Beyond the committed suite, this has also been run end-to-end against a
 live PostgreSQL instance loaded with real data, under the actual

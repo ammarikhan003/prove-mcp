@@ -5,7 +5,7 @@ Stage 1: make this server usable by remote agents.
 Work in order, one task per branch and per session. Tick a task only when
 every "Done when" line has been shown to be true.
 
-- [ ] 1.1 Fix database setup
+- [x] 1.1 Fix database setup
 - [ ] 1.2 Add CI and a licence
 - [ ] 1.3 Add HTTP mode
 - [ ] 1.4 Add token checks
@@ -104,6 +104,52 @@ Done when:
 
 Problems noticed during a task that don't belong to it.
 
+- (1.1) README "The read-only split" still says the role template is in
+  `sql/audit_schema.sql`; it's in `sql/bootstrap_roles.sql`.
+- (1.1) pytest-asyncio warns that `asyncio_default_fixture_loop_scope` is
+  unset. Set it in `pyproject.toml` before a pytest-asyncio upgrade changes
+  the default.
+- (1.1) `tests/test_bootstrap_roles.py` takes about 15 s per test on Windows,
+  mostly from creating a scratch database and starting `psql` each time.
+  Fine for now; worth a look if CI time matters in 1.2.
+- (1.1) Bootstrap passwords travel in the SQL text. If `log_statement` were
+  set to `ddl` or `all`, they would appear in the server log. The default
+  (`none`) is fine; worth a note in the production setup docs.
+
 ## Log
 
 Newest first: task, what changed, why, what's still open.
+
+### 1.1 Fix database setup (2026-12-30)
+
+**Changed.** `sql/bootstrap_roles.sql` now creates each role with `\gexec`
+only if it's missing, then sets the password with a plain
+`ALTER ROLE ... PASSWORD :'var'`. The whole script runs inside
+`BEGIN; ... COMMIT;` with `ON_ERROR_STOP on`. A missing or empty password
+raises a real SQL error. New files: `compose.yaml` (Postgres 16 on
+127.0.0.1:5434) and `tests/test_bootstrap_roles.py` (9 tests). The README
+setup command no longer has the inner quotes and gained a PowerShell
+block. `.env.example` and the privilege test's docstring now point at
+5434.
+
+**Why this way.**
+- psql never fills in variables inside dollar quotes, so the `DO` blocks
+  couldn't work.
+- The old script also failed silently: psql carried on after errors and
+  exited 0. `ON_ERROR_STOP` plus a transaction turns that into "all or
+  nothing, non-zero exit".
+- `\quit` exits 0, so a missing password raises an error instead. An
+  empty password would clear the role's password, so it counts as
+  missing.
+- The tests connect from the host, because local connections inside the
+  container are trusted. A wrong-password check proves the password is
+  really tested. Each test uses its own scratch database, and the tests
+  refuse any target but localhost:5434.
+
+**Still open.**
+- Role names are fixed (`mcp_agent`, `mcp_audit_writer`), so the tests
+  share cluster-wide roles and restore their passwords afterwards.
+  Configurable names belong to 1.6.
+- Windows PowerShell 5.1 can't reliably pass a password with quotes to
+  psql (documented).
+- See "Found along the way".
