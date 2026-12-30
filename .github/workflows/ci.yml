@@ -1,0 +1,62 @@
+# Runs the whole test suite against a real PostgreSQL 16 on every push and
+# pull request. The database is set up with the same psql commands as
+# README.md "Setup", and REQUIRE_NO_SKIPS makes any skipped test a failure,
+# so CI can't go green without exercising the database.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_DB: prove
+          POSTGRES_PASSWORD: postgres
+        # 5434 to match compose.yaml; the bootstrap tests refuse any other port.
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d prove"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    env:
+      SUPERUSER_DATABASE_URL: postgresql://postgres:postgres@localhost:5434/prove
+      TEST_SUPERUSER_DATABASE_URL: postgresql://postgres:postgres@localhost:5434/prove
+      AGENT_DATABASE_URL: postgresql://mcp_agent:ci-agent-pw@localhost:5434/prove
+      AUDIT_DATABASE_URL: postgresql://mcp_audit_writer:ci-audit-pw@localhost:5434/prove
+      REQUIRE_NO_SKIPS: "1"
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install psql
+        run: |
+          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+          psql --version
+
+      - name: Set up database (README "Setup", steps 1 and 2)
+        run: |
+          psql "$SUPERUSER_DATABASE_URL" -f sql/audit_schema.sql
+          psql "$SUPERUSER_DATABASE_URL" \
+            -v agent_password='ci-agent-pw' \
+            -v audit_writer_password='ci-audit-pw' \
+            -f sql/bootstrap_roles.sql
+
+      - name: Install
+        run: pip install -e ".[dev]"
+
+      - name: Test
+        run: pytest -rs

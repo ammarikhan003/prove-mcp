@@ -3,6 +3,8 @@ name = "prove-mcp"
 version = "0.1.0"
 description = "MCP server exposing a PostgreSQL database as provenance-tracked, read-only tools for an LLM agent"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "mcp[cli]>=2.0",
     "asyncpg>=0.29",
@@ -17,9 +19,10 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+addopts = "-p pytester"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # 77+ for the SPDX `license` string
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

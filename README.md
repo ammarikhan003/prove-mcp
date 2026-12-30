@@ -1,5 +1,7 @@
 # prove-mcp
 
+[![CI](https://github.com/ammarikhan003/prove-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ammarikhan003/prove-mcp/actions/workflows/ci.yml)
+
 An MCP server that exposes a PostgreSQL database as structured, read-only
 tools for an LLM agent, with per-cell provenance: every value the agent
 sees can be traced back to a source table, column, and row primary key.
@@ -183,6 +185,11 @@ export AGENT_DATABASE_URL="postgresql://mcp_agent:<agent password>@localhost:543
 pytest -rs   # nothing should be skipped
 ```
 
+Set `REQUIRE_NO_SKIPS=1` to make any skipped test fail the run. CI
+(`.github/workflows/ci.yml`) does this on every push and pull request,
+against a Postgres 16 service set up with the same `psql` commands as
+"Setup" above.
+
 `TEST_SUPERUSER_DATABASE_URL` must connect as the same superuser that ran
 step 2. The privilege test's scratch table only becomes readable by
 `mcp_agent` through that superuser's `ALTER DEFAULT PRIVILEGES`.
@@ -306,3 +313,8 @@ repo.)
   small pg_catalog queries for N tables. Fine for schemas with tens of
   tables; would be worth batching into a single query if this is fronting
   a schema with hundreds+.
+
+## Licence
+
+MIT -- see [`LICENSE`](LICENSE).
+

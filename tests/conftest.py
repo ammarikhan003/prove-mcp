@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import pytest
 
 from prove_mcp.models import ColumnInfo, TableDetail
+from require_no_skips import pytest_sessionfinish  # noqa: F401  (a pytest hook)
 
 
 @pytest.fixture
