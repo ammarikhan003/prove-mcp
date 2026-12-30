@@ -6,7 +6,7 @@ Work in order, one task per branch and per session. Tick a task only when
 every "Done when" line has been shown to be true.
 
 - [x] 1.1 Fix database setup
-- [ ] 1.2 Add CI and a licence
+- [x] 1.2 Add CI and a licence
 - [ ] 1.3 Add HTTP mode
 - [ ] 1.4 Add token checks
 - [ ] 1.5 Tie the audit log to the caller
@@ -119,6 +119,35 @@ Problems noticed during a task that don't belong to it.
 ## Log
 
 Newest first: task, what changed, why, what's still open.
+
+### 1.2 Add CI and a licence (2026-12-30)
+
+**Changed.** `.github/workflows/ci.yml` runs on every push and pull
+request. It starts a Postgres 16 service on 5434, runs the README's two
+setup `psql` commands, then runs `pytest -rs`. `tests/require_no_skips.py`
+makes any skipped test fail the run when `REQUIRE_NO_SKIPS=1`, which CI
+sets; it is covered by `tests/test_require_no_skips.py` (pytester, so
+`-p pytester` is now in `addopts`). New `LICENSE` (MIT). `pyproject.toml`
+now has `license`/`license-files` and needs setuptools >= 77. The README
+gained a CI badge, a `REQUIRE_NO_SKIPS` note and a licence section.
+
+**Why this way.**
+- Database tests skip themselves when env vars are missing. That's right
+  on a laptop, but in CI it would mean a green run that never touched
+  Postgres. A pytest hook is the smallest way to turn skips into failures,
+  and it's testable without a database.
+- The service uses port 5434 because the bootstrap tests refuse any other
+  port.
+- The red checks ran on a throwaway branch (`ci-red-check`), since
+  deleted, so no broken commit is in history: run 52711465167 (broken
+  test) and run 52712249726 (`AGENT_DATABASE_URL` removed, so 5 tests
+  skipped). Green run on this branch: 52707701042.
+
+**Still open.**
+- CI tests one Python version (3.11) and one Postgres version (16).
+- GitHub job logs need a login to read; the skip-failure message was
+  reproduced locally, not quoted from the GitHub log.
+- `main` has no branch protection, so a red CI doesn't block a merge.
 
 ### 1.1 Fix database setup (2026-12-30)
 
