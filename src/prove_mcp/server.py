@@ -14,8 +14,12 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from . import query_engine, state
+from .config import TransportConfig
 from .errors import ToolError
 from .models import AggregateSpec, Filter, SortSpec
 from .serialization import to_jsonable
@@ -181,8 +185,38 @@ async def get_provenance(query_id: str) -> dict:
     return await _run_tool("get_provenance", query_engine.get_provenance(state.get(), query_id))
 
 
+@mcp.custom_route("/healthz", methods=["GET"])
+async def healthz(_request: Request) -> JSONResponse:
+    """HTTP mode only: startup finished and the process is answering.
+
+    The SDK doesn't check the Host header (or, later, tokens) on custom
+    routes, so this must never return anything about the data or settings.
+    """
+    return JSONResponse({"status": "ok"})
+
+
+def http_options(config: TransportConfig) -> dict[str, Any]:
+    """Options for the SDK's streamable_http_app(), shared by main() and tests."""
+    return {
+        "json_response": True,
+        # No per-client memory, so any copy of the server can answer any
+        # request. Only affects clients older than protocol 2026-07-28.
+        "stateless_http": True,
+        # No allowed_origins: requests from web pages are refused.
+        "transport_security": TransportSecuritySettings(allowed_hosts=config.allowed_hosts),
+    }
+
+
 def main() -> None:
-    mcp.run()
+    try:
+        config = TransportConfig.from_env()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    if config.transport == "http":
+        mcp.run("streamable-http", host=config.host, port=config.port, **http_options(config))
+    else:
+        mcp.run()
 
 
 if __name__ == "__main__":

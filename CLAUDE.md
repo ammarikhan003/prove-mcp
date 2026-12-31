@@ -7,7 +7,7 @@ Wider project: docs/countersign-spec.md.
 ## Commands
 - Install: `pip install -e ".[dev]"` inside `.venv`
 - Fast tests, no database: `pytest`
-- All tests: set `AGENT_DATABASE_URL` and `TEST_SUPERUSER_DATABASE_URL`, then `pytest -rs`
+- All tests: set `AGENT_DATABASE_URL`, `AUDIT_DATABASE_URL` and `TEST_SUPERUSER_DATABASE_URL`, then `pytest -rs`
 
 ## Rules
 - One task from docs/plan.md at a time. Don't start the next one unasked.

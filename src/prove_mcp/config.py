@@ -32,6 +32,49 @@ def _env_list(name: str, default: list[str]) -> list[str]:
     return [p.strip() for p in raw.split(",") if p.strip()]
 
 
+# HTTP mode has no token checks yet (docs/plan.md, 1.4), so anyone who can
+# reach the port can read the data. Until then it only listens here.
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+@dataclass(frozen=True)
+class TransportConfig:
+    """How clients reach the server. Separate from AppConfig because it's
+    needed before the lifespan opens any database connection."""
+
+    transport: str = "stdio"
+    host: str = "127.0.0.1"
+    port: int = 8765
+    # Host header values accepted on /mcp. This doesn't change which address
+    # the server listens on.
+    allowed_hosts: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_env(cls) -> "TransportConfig":
+        transport = os.environ.get("MCP_TRANSPORT") or "stdio"
+        if transport == "stdio":
+            return cls()  # the HTTP settings don't apply, so don't let them break stdio
+        if transport != "http":
+            raise RuntimeError(f"MCP_TRANSPORT must be 'stdio' or 'http', not '{transport}'")
+
+        host = os.environ.get("MCP_HTTP_HOST") or cls.host
+        if host not in _LOCAL_HOSTS:
+            raise RuntimeError(
+                f"MCP_HTTP_HOST is '{host}', but HTTP mode has no token checks yet, so it only "
+                f"listens on localhost: {', '.join(_LOCAL_HOSTS)}"
+            )
+
+        try:
+            port = _env_int("MCP_HTTP_PORT", cls.port)
+        except ValueError:
+            port = 0
+        if not 1 <= port <= 65535:
+            raise RuntimeError("MCP_HTTP_PORT must be a number from 1 to 65535")
+
+        local = [f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"]
+        return cls(transport, host, port, _env_list("MCP_ALLOWED_HOSTS", local))
+
+
 @dataclass(frozen=True)
 class AppConfig:
     # Connection strings. AGENT_DATABASE_URL should authenticate as a

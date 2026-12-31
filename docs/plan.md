@@ -7,7 +7,7 @@ every "Done when" line has been shown to be true.
 
 - [x] 1.1 Fix database setup
 - [x] 1.2 Add CI and a licence
-- [ ] 1.3 Add HTTP mode
+- [x] 1.3 Add HTTP mode
 - [ ] 1.4 Add token checks
 - [ ] 1.5 Tie the audit log to the caller
 - [ ] 1.6 One read-only role per schema
@@ -115,10 +115,45 @@ Problems noticed during a task that don't belong to it.
 - (1.1) Bootstrap passwords travel in the SQL text. If `log_statement` were
   set to `ddl` or `all`, they would appear in the server log. The default
   (`none`) is fine; worth a note in the production setup docs.
+- (1.3) `get_row` and `query_related` probably can't look up a date,
+  timestamp or similar key over MCP: JSON sends a string, and asyncpg won't
+  accept a string for a date, so the caller would get `QUERY_FAILED`. Seen
+  with asyncpg directly, not yet through the tools.
+- (1.3) The slow bootstrap tests noted under 1.1 are slow because of
+  `localhost`: on the Windows laptop each connection through it takes about
+  2 s, against 0.02 s for `127.0.0.1`. With `127.0.0.1` in the test URLs
+  those 9 tests take 5 s instead of 138 s. The README and `.env.example`
+  still use `localhost`.
 
 ## Log
 
 Newest first: task, what changed, why, what's still open.
+
+### 1.3 Add HTTP mode (2026-12-31)
+
+**Changed.** `MCP_TRANSPORT=http` serves MCP at `/mcp` on 127.0.0.1:8765,
+plus `/healthz`. Stdio is still the default. `TransportConfig` in
+`config.py` reads the new settings (`MCP_TRANSPORT`, `MCP_HTTP_HOST`,
+`MCP_HTTP_PORT`, `MCP_ALLOWED_HOSTS`), and `main()` in `server.py` picks the
+transport. New tests: `tests/test_http_transport.py` (no database) and
+`tests/test_http_integration.py` (real processes and Postgres, needs
+`AUDIT_DATABASE_URL`).
+
+**Why this way.**
+- Any address but localhost stops the server before it opens a port or a
+  database connection, because there are no token checks yet.
+- `stateless_http=True` wasn't in the task text. Without it, clients older
+  than protocol 2026-07-28 get a session held in one copy's memory, which
+  would break when 1.7 puts two copies behind one address.
+- Stdio mode doesn't read the HTTP settings, so a bad one can't break it.
+- Port 8765, because 8000 and 8080 are in use on the dev laptop.
+
+**Still open.**
+- `/healthz` isn't covered by the SDK's Host check and doesn't query the
+  database. It returns a fixed word only.
+- 1.4 has to relax the localhost rule once auth settings are present.
+- Composite foreign keys are still untested.
+- See "Found along the way".
 
 ### 1.2 Add CI and a licence (2026-12-30)
 

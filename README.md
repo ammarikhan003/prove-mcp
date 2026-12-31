@@ -127,6 +127,29 @@ harness):
 python -m prove_mcp.server
 ```
 
+### HTTP mode
+
+```bash
+MCP_TRANSPORT=http python -m prove_mcp.server
+```
+
+In PowerShell, set `$env:MCP_TRANSPORT = "http"` first. The server then
+answers MCP requests at `http://127.0.0.1:8765/mcp` (streamable HTTP, JSON
+responses) and keeps no per-client state in memory, so any running copy can
+answer any request.
+
+**HTTP mode has no token checks yet, so it only listens on localhost.** Any
+other `MCP_HTTP_HOST` stops the server at startup. Anything running on the
+same machine can still connect.
+
+On `/mcp`, a request whose `Host` header isn't in `MCP_ALLOWED_HOSTS` gets a
+421, and a request from a web page (one with an `Origin` header) gets a 403.
+`MCP_ALLOWED_HOSTS` doesn't change which address the server listens on.
+
+`GET /healthz` returns `{"status": "ok"}` once startup has finished. It
+doesn't check the `Host` header or query the database, so it shows that the
+process is answering, not that Postgres is still up.
+
 ## Configuration
 
 All via environment variables (`config.py` is the source of truth):
@@ -144,6 +167,10 @@ All via environment variables (`config.py` is the source of truth):
 | `AUDIT_CLEANUP_INTERVAL_SECONDS` | `3600` | How often the cleanup task runs |
 | `AUDIT_AUTO_MIGRATE` | `true` | Runs `sql/audit_schema.sql`'s DDL at startup; set `false` in production and run it as a migration instead |
 | `SCHEMA_CACHE_TTL_SECONDS` | `60` | How long `list_tables`/`describe_table` results are cached before re-introspecting |
+| `MCP_TRANSPORT` | `stdio` | `stdio` or `http`; the three settings below only apply to `http` |
+| `MCP_HTTP_HOST` | `127.0.0.1` | Must be `127.0.0.1`, `localhost` or `::1` until token checks exist |
+| `MCP_HTTP_PORT` | `8765` | |
+| `MCP_ALLOWED_HOSTS` | the localhost names with `MCP_HTTP_PORT` | Comma-separated `Host` values accepted on `/mcp`; replaces the default |
 
 ## Testing
 
@@ -153,9 +180,10 @@ pytest
 
 Most of the suite is pure logic that doesn't need a database: identifier
 quoting, filter/predicate construction, keyset cursor encode/decode and
-the mixed-direction predicate builder, and an import-time smoke test that
-all 8 tools register with valid JSON Schema. `pytest` alone runs these
-(31 tests) and skips the rest cleanly if no database is configured.
+the mixed-direction predicate builder, an import-time smoke test that
+all 8 tools register with valid JSON Schema, and HTTP mode's settings and
+request checks. `pytest` alone runs these (64 tests) and skips the rest
+cleanly if no database is configured.
 
 `tests/test_agent_role_privileges.py` is a real integration test, not an
 ad hoc script: connecting as `mcp_agent`, it asserts that INSERT, UPDATE,
@@ -177,11 +205,20 @@ Postgres trusts local connections. Each test uses its own scratch
 database and drops it afterwards. These tests refuse to run against
 anything but `localhost:5434`.
 
+`tests/test_http_integration.py` starts real server processes as
+`mcp_agent` and `mcp_audit_writer`. It checks that a `query_id` created on
+one copy can be read from another, that a table with a composite primary key
+pages correctly over HTTP, that stdio still works, and that a public address
+is refused. It needs `AUDIT_DATABASE_URL` too, also refuses anything but
+`localhost:5434`, and can't run at the same time as the bootstrap tests,
+which temporarily change the roles' passwords.
+
 To run everything against the Compose database after following "Setup":
 
 ```bash
 export TEST_SUPERUSER_DATABASE_URL="postgresql://postgres:postgres@localhost:5434/prove"
 export AGENT_DATABASE_URL="postgresql://mcp_agent:<agent password>@localhost:5434/prove"
+export AUDIT_DATABASE_URL="postgresql://mcp_audit_writer:<audit writer password>@localhost:5434/prove"
 pytest -rs   # nothing should be skipped
 ```
 
@@ -199,10 +236,10 @@ live PostgreSQL instance loaded with real data, under the actual
 `mcp_agent` / `mcp_audit_writer` roles -- see "Data quality findings"
 below for what that surfaced, including whether anything behaved
 differently under real grants than under a superuser. What still hasn't
-been exercised against real data: a **composite** primary key or a
-**composite** foreign key (Companies House's schema only has
-single-column keys), and column-level masking (`transform`, not
-implemented in v1 -- see "Known v1 limitations").
+been exercised against real data: a **composite** primary key (covered only
+by a small test table) or a **composite** foreign key (not covered at all),
+because Companies House's schema only has single-column keys; and
+column-level masking (`transform`, not implemented in v1 -- see "Known v1 limitations").
 
 ## Data quality findings (from loading real data)
 
