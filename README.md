@@ -138,17 +138,50 @@ answers MCP requests at `http://127.0.0.1:8765/mcp` (streamable HTTP, JSON
 responses) and keeps no per-client state in memory, so any running copy can
 answer any request.
 
-**HTTP mode has no token checks yet, so it only listens on localhost.** Any
-other `MCP_HTTP_HOST` stops the server at startup. Anything running on the
-same machine can still connect.
+**Without token checks, HTTP mode only listens on localhost.** Any other
+`MCP_HTTP_HOST` stops the server at startup. Anything running on the same
+machine can still connect, and the server logs a warning about that.
 
 On `/mcp`, a request whose `Host` header isn't in `MCP_ALLOWED_HOSTS` gets a
 421, and a request from a web page (one with an `Origin` header) gets a 403.
 `MCP_ALLOWED_HOSTS` doesn't change which address the server listens on.
 
 `GET /healthz` returns `{"status": "ok"}` once startup has finished. It
-doesn't check the `Host` header or query the database, so it shows that the
+doesn't check the `Host` header or a token, or query the database, so it shows that the
 process is answering, not that Postgres is still up.
+
+### Token checks (HTTP mode)
+
+The server checks access tokens but never issues them: they come from an
+OAuth issuer you already have. Set all three of these to turn the checks on:
+
+```bash
+export MCP_AUTH_ISSUER="https://issuer.example"            # exactly as in the token's `iss`
+export MCP_AUTH_JWKS_URL="https://issuer.example/keys"     # the issuer's public keys
+export MCP_RESOURCE_URL="https://data.example/mcp"         # this server's address, as clients see it
+```
+
+Every request to `/mcp`, from localhost too, then needs an
+`Authorization: Bearer <token>` header. The token must be a JWT that:
+
+- is signed with one of the issuer's keys, using RS256, PS256 or ES256
+- has exactly this issuer, and this server as an audience
+- has an expiry that hasn't passed
+- names the calling program in `client_id`, `azp` or `appid`
+- has the `provenance.read` scope, in `scope` or `scp`
+
+A request without the scope gets a 403. Any other failure gets a 401, and the
+log gives the kind of failure but never the token. If the issuer's keys can't
+be fetched, tokens are refused. Permissions in a `roles` claim don't count.
+
+Setting only some of the three stops the server at startup, and so does a
+URL that isn't `https` (except on localhost).
+
+**The server itself speaks plain HTTP.** On a public address, put a proxy
+that handles HTTPS in front of it; otherwise tokens can be read on the way.
+
+`/healthz` and `/.well-known/oauth-protected-resource/mcp`, which tells
+clients who the issuer is, need no token.
 
 ## Configuration
 
@@ -167,10 +200,14 @@ All via environment variables (`config.py` is the source of truth):
 | `AUDIT_CLEANUP_INTERVAL_SECONDS` | `3600` | How often the cleanup task runs |
 | `AUDIT_AUTO_MIGRATE` | `true` | Runs `sql/audit_schema.sql`'s DDL at startup; set `false` in production and run it as a migration instead |
 | `SCHEMA_CACHE_TTL_SECONDS` | `60` | How long `list_tables`/`describe_table` results are cached before re-introspecting |
-| `MCP_TRANSPORT` | `stdio` | `stdio` or `http`; the three settings below only apply to `http` |
-| `MCP_HTTP_HOST` | `127.0.0.1` | Must be `127.0.0.1`, `localhost` or `::1` until token checks exist |
+| `MCP_TRANSPORT` | `stdio` | `stdio` or `http`; the settings below only apply to `http` |
+| `MCP_HTTP_HOST` | `127.0.0.1` | Must be `127.0.0.1`, `localhost` or `::1` unless token checks are on |
 | `MCP_HTTP_PORT` | `8765` | |
-| `MCP_ALLOWED_HOSTS` | the localhost names with `MCP_HTTP_PORT` | Comma-separated `Host` values accepted on `/mcp`; replaces the default |
+| `MCP_ALLOWED_HOSTS` | the localhost names with `MCP_HTTP_PORT`, plus the host in `MCP_RESOURCE_URL` | Comma-separated `Host` values accepted on `/mcp`; replaces the default |
+| `MCP_AUTH_ISSUER` | *(unset: no token checks)* | Token issuer, compared exactly |
+| `MCP_AUTH_JWKS_URL` | *(unset)* | Where the issuer publishes its public keys |
+| `MCP_RESOURCE_URL` | *(unset)* | This server's public `/mcp` URL |
+| `MCP_AUTH_AUDIENCE` | `MCP_RESOURCE_URL` | Set it if the issuer writes something else in `aud` |
 
 ## Testing
 
@@ -181,9 +218,11 @@ pytest
 Most of the suite is pure logic that doesn't need a database: identifier
 quoting, filter/predicate construction, keyset cursor encode/decode and
 the mixed-direction predicate builder, an import-time smoke test that
-all 8 tools register with valid JSON Schema, and HTTP mode's settings and
-request checks. `pytest` alone runs these (64 tests) and skips the rest
-cleanly if no database is configured.
+all 8 tools register with valid JSON Schema, and HTTP mode's settings,
+request checks and token checks. `pytest` alone runs these (133 tests) and
+skips the rest cleanly if no database is configured. The token tests
+(`tests/test_auth.py`) make their own signing keys and serve them on
+localhost, so they need no outside service.
 
 `tests/test_agent_role_privileges.py` is a real integration test, not an
 ad hoc script: connecting as `mcp_agent`, it asserts that INSERT, UPDATE,
@@ -208,8 +247,9 @@ anything but `localhost:5434`.
 `tests/test_http_integration.py` starts real server processes as
 `mcp_agent` and `mcp_audit_writer`. It checks that a `query_id` created on
 one copy can be read from another, that a table with a composite primary key
-pages correctly over HTTP, that stdio still works, and that a public address
-is refused. It needs `AUDIT_DATABASE_URL` too, also refuses anything but
+pages correctly over HTTP, that tokens are checked and never appear in the
+server's log, that stdio still works, and that a public address without
+token checks is refused. It needs `AUDIT_DATABASE_URL` too, also refuses anything but
 `localhost:5434`, and can't run at the same time as the bootstrap tests,
 which temporarily change the roles' passwords.
 

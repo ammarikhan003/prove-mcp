@@ -10,6 +10,7 @@ test_bootstrap_roles.py, which temporarily changes the roles' passwords.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -26,6 +27,9 @@ import httpx2
 import pytest
 from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
+
+from token_issuer import ISSUER, RESOURCE_URL, make_token, serve_keys
 
 DSNS = {
     name: os.environ.get(name)
@@ -83,13 +87,13 @@ def free_port() -> int:
 
 
 @asynccontextmanager
-async def http_server():
-    """One running copy; yields its /mcp URL."""
+async def http_server(log=None, **settings):
+    """One running copy; yields its /mcp URL. Pass a file as `log` to read its output."""
     port = free_port()
-    with tempfile.TemporaryFile() as log:
+    with contextlib.nullcontext(log) if log else tempfile.TemporaryFile() as log:
         process = subprocess.Popen(
             [sys.executable, *SERVER],
-            env=server_env(MCP_TRANSPORT="http", MCP_HTTP_PORT=str(port)),
+            env=server_env(MCP_TRANSPORT="http", MCP_HTTP_PORT=str(port), **settings),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
@@ -164,6 +168,37 @@ async def test_composite_primary_key_pages_over_http(orders):
     expected = [(region, no, {"note": f"{region}-{no}"}) for region, no in KEYS]
     assert pages == [expected[0:2], expected[2:4], expected[4:6]]
     assert row["row"]["note"] == "north-2"
+
+
+async def test_tokens_are_checked_and_never_logged(orders):
+    good, wrong_issuer, no_scope, in_address = (
+        make_token(sub="good"),
+        make_token(iss="https://other.example"),
+        make_token(scope="other"),
+        make_token(sub="address"),
+    )
+    with serve_keys() as keys_url, tempfile.TemporaryFile() as log:
+        settings = {"MCP_AUTH_ISSUER": ISSUER, "MCP_AUTH_JWKS_URL": keys_url, "MCP_RESOURCE_URL": RESOURCE_URL}
+        async with http_server(log, **settings) as url:
+            async with httpx2.AsyncClient(headers={"authorization": f"Bearer {good}"}) as http:
+                async with Client(streamable_http_client(url, http_client=http), mode="2026-07-28") as client:
+                    assert len((await call(client, "query_rows", table=orders))["rows"]) == len(KEYS)
+            async with httpx2.AsyncClient() as http:
+                for token, status in ((wrong_issuer, 401), (no_scope, 403)):
+                    response = await http.post(url, json={}, headers={"authorization": f"Bearer {token}"})
+                    assert response.status_code == status
+                response = await http.post(url, json={}, params={"access_token": in_address})
+                assert response.status_code == 401
+        log.seek(0)
+        output = log.read().decode(errors="replace")
+
+    # The requests and the refusal were logged, so the log is the real one.
+    assert output.count("POST /mcp HTTP") >= 4, output
+    assert "InvalidIssuerError" in output
+    assert "access_token" not in output
+    for token in (good, wrong_issuer, no_scope, in_address):
+        for part in token.split("."):
+            assert part not in output
 
 
 async def test_stdio_still_works_with_no_transport_settings(orders):

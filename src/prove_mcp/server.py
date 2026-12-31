@@ -1,8 +1,8 @@
 """MCP server entrypoint.
 
-Every @mcp.tool() function here is a thin wrapper: validate nothing itself
-(that's query_engine.py's job via Pydantic-typed parameters), call into
-query_engine, catch ToolError, run the result through to_jsonable. Business
+Every tool function here (listed in TOOLS) is a thin wrapper: validate
+nothing itself (that's query_engine.py's job via Pydantic-typed parameters),
+call into query_engine, catch ToolError, run the result through to_jsonable. Business
 logic lives in query_engine.py so it's testable without an MCP transport.
 """
 
@@ -13,13 +13,15 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from . import query_engine, state
-from .config import TransportConfig
+from .auth import REQUIRED_SCOPE, JwtVerifier
+from .config import AuthConfig, TransportConfig
 from .errors import ToolError
 from .models import AggregateSpec, Filter, SortSpec
 from .serialization import to_jsonable
@@ -37,20 +39,6 @@ async def app_lifespan(_server: MCPServer) -> AsyncIterator[None]:
         await state.shutdown()
 
 
-mcp = MCPServer(
-    "prove-mcp",
-    instructions=(
-        "Structured, read-only access to a PostgreSQL database with per-cell "
-        "provenance. Call list_tables and describe_table before querying a "
-        "table you haven't inspected yet. Every row-oriented result carries a "
-        "row_ref (primary key) and column-level source metadata; multi-row "
-        "results also carry a query_id you can hand to get_provenance for "
-        "full lineage detail."
-    ),
-    lifespan=app_lifespan,
-)
-
-
 async def _run_tool(name: str, coro) -> dict[str, Any]:
     try:
         result = await coro
@@ -60,7 +48,6 @@ async def _run_tool(name: str, coro) -> dict[str, Any]:
     return to_jsonable(result)
 
 
-@mcp.tool()
 async def list_tables(schema_filter: str | None = None, name_contains: str | None = None) -> dict:
     """List tables and views this server exposes, with row-count estimates.
 
@@ -73,7 +60,6 @@ async def list_tables(schema_filter: str | None = None, name_contains: str | Non
     )
 
 
-@mcp.tool()
 async def describe_table(table: str) -> dict:
     """Get column types, keys, and relationship names for one table.
 
@@ -83,7 +69,6 @@ async def describe_table(table: str) -> dict:
     return await _run_tool("describe_table", query_engine.describe_table(state.get(), table))
 
 
-@mcp.tool()
 async def count_rows(table: str, filters: list[Filter] | None = None) -> dict:
     """Count rows matching optional filters, without fetching them.
 
@@ -93,7 +78,6 @@ async def count_rows(table: str, filters: list[Filter] | None = None) -> dict:
     return await _run_tool("count_rows", query_engine.count_rows(state.get(), table, filters))
 
 
-@mcp.tool()
 async def get_row(table: str, primary_key: dict[str, Any], columns: list[str] | None = None) -> dict:
     """Fetch a single row by its primary key.
 
@@ -104,7 +88,6 @@ async def get_row(table: str, primary_key: dict[str, Any], columns: list[str] | 
     return await _run_tool("get_row", query_engine.get_row(state.get(), table, primary_key, columns))
 
 
-@mcp.tool()
 async def query_rows(
     table: str,
     columns: list[str] | None = None,
@@ -125,7 +108,6 @@ async def query_rows(
     )
 
 
-@mcp.tool()
 async def query_related(
     from_table: str,
     from_primary_key: dict[str, Any],
@@ -151,7 +133,6 @@ async def query_related(
     )
 
 
-@mcp.tool()
 async def aggregate_rows(
     table: str,
     aggregates: list[AggregateSpec],
@@ -173,7 +154,6 @@ async def aggregate_rows(
     )
 
 
-@mcp.tool()
 async def get_provenance(query_id: str) -> dict:
     """Retrieve full lineage detail for a previous query_id.
 
@@ -185,14 +165,64 @@ async def get_provenance(query_id: str) -> dict:
     return await _run_tool("get_provenance", query_engine.get_provenance(state.get(), query_id))
 
 
-@mcp.custom_route("/healthz", methods=["GET"])
 async def healthz(_request: Request) -> JSONResponse:
     """HTTP mode only: startup finished and the process is answering.
 
-    The SDK doesn't check the Host header (or, later, tokens) on custom
+    The SDK doesn't check the Host header or tokens on custom
     routes, so this must never return anything about the data or settings.
     """
     return JSONResponse({"status": "ok"})
+
+
+TOOLS = (
+    list_tables,
+    describe_table,
+    count_rows,
+    get_row,
+    query_rows,
+    query_related,
+    aggregate_rows,
+    get_provenance,
+)
+
+
+def create_server(auth: AuthConfig | None = None) -> MCPServer:
+    """Build the server. With `auth`, HTTP requests to /mcp need a token.
+
+    A function because the SDK only takes auth settings at construction.
+    """
+    auth_options: dict[str, Any] = {}
+    if auth:
+        auth_options = {
+            "token_verifier": JwtVerifier(auth),
+            "auth": AuthSettings(
+                issuer_url=auth.issuer,
+                resource_server_url=auth.resource_url,
+                required_scopes=[REQUIRED_SCOPE],
+                validate_token_resource=False,  # JwtVerifier checks the audience
+            ),
+        }
+    server = MCPServer(
+        "prove-mcp",
+        instructions=(
+            "Structured, read-only access to a PostgreSQL database with per-cell "
+            "provenance. Call list_tables and describe_table before querying a "
+            "table you haven't inspected yet. Every row-oriented result carries a "
+            "row_ref (primary key) and column-level source metadata; multi-row "
+            "results also carry a query_id you can hand to get_provenance for "
+            "full lineage detail."
+        ),
+        lifespan=app_lifespan,
+        **auth_options,
+    )
+    for tool in TOOLS:
+        server.tool()(tool)
+    server.custom_route("/healthz", methods=["GET"])(healthz)
+    return server
+
+
+# Without token checks: for stdio, and for HTTP on localhost.
+mcp = create_server()
 
 
 def http_options(config: TransportConfig) -> dict[str, Any]:
@@ -207,6 +237,14 @@ def http_options(config: TransportConfig) -> dict[str, Any]:
     }
 
 
+def _drop_query_string(record: logging.LogRecord) -> bool:
+    """Log filter for uvicorn's access log. A client may wrongly send its token
+    as ?access_token=..., which is refused but would still be logged."""
+    if isinstance(record.args, tuple):
+        record.args = tuple(a.split("?")[0] if isinstance(a, str) else a for a in record.args)
+    return True
+
+
 def main() -> None:
     try:
         config = TransportConfig.from_env()
@@ -214,7 +252,11 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
 
     if config.transport == "http":
-        mcp.run("streamable-http", host=config.host, port=config.port, **http_options(config))
+        logging.getLogger("uvicorn.access").addFilter(_drop_query_string)
+        if config.auth is None:
+            logger.warning("HTTP mode is running without token checks: any program on this machine can connect")
+        server = create_server(config.auth) if config.auth else mcp
+        server.run("streamable-http", host=config.host, port=config.port, **http_options(config))
     else:
         mcp.run()
 

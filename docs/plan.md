@@ -8,7 +8,7 @@ every "Done when" line has been shown to be true.
 - [x] 1.1 Fix database setup
 - [x] 1.2 Add CI and a licence
 - [x] 1.3 Add HTTP mode
-- [ ] 1.4 Add token checks
+- [x] 1.4 Add token checks
 - [ ] 1.5 Tie the audit log to the caller
 - [ ] 1.6 One read-only role per schema
 - [ ] 1.7 Package and release
@@ -124,10 +124,48 @@ Problems noticed during a task that don't belong to it.
   2 s, against 0.02 s for `127.0.0.1`. With `127.0.0.1` in the test URLs
   those 9 tests take 5 s instead of 138 s. The README and `.env.example`
   still use `localhost`.
+- (1.4) For stage 6: when an agent signs in to Microsoft Entra ID as itself,
+  its token is expected to carry permissions in `roles`, not in a scope, so
+  this server would answer 403. Not checked against Entra yet.
+- (1.4) While the issuer's keys can't be fetched and the 5-minute cache has
+  run out, each token waits up to 5 s for the fetch, one at a time. Requests
+  could pile up during an outage at the issuer.
 
 ## Log
 
 Newest first: task, what changed, why, what's still open.
+
+### 1.4 Add token checks (2026-12-31)
+
+**Changed.** With `MCP_AUTH_ISSUER`, `MCP_AUTH_JWKS_URL` and
+`MCP_RESOURCE_URL` set, every HTTP request to `/mcp` needs a token.
+`auth.py` checks it (signature, issuer, audience, expiry, client name) and
+the SDK sends the 401 or 403. A public address is now allowed, but only with
+those settings. `server.py` builds the server in `create_server()`. PyJWT is
+now a direct dependency. New tests: `tests/test_auth.py`, with its own token
+issuer in `tests/token_issuer.py`, and one real-process test in
+`tests/test_http_integration.py`.
+
+**Why this way.**
+- Setting only part of the auth settings stops the server, so a typo can't
+  quietly turn the checks off.
+- `create_server()` exists because the SDK takes auth settings only when the
+  server object is made.
+- Only public-key algorithms are accepted. With HS256 allowed, anyone could
+  sign a token using the issuer's public key as the secret.
+- A token must name its client, because 1.5 records the caller.
+- Refusals log the kind of error only, because messages can quote the token.
+  Query strings are cut from uvicorn's access log, because a token sent as
+  `?access_token=...` was logged there even though it was refused.
+
+**Still open.**
+- Localhost without auth settings still works without a token, with a
+  warning in the log.
+- The server speaks plain HTTP, so a public address needs an HTTPS proxy.
+- No allowance for clock differences: if the issuer's clock is ahead, a
+  brand new token can be refused for a moment.
+- Tested only with our own signing keys, not with a real issuer.
+- See "Found along the way".
 
 ### 1.3 Add HTTP mode (2026-12-31)
 

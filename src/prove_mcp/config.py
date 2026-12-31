@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+from pydantic import AnyHttpUrl, ValidationError
+
 
 def _env_int(name: str, default: int) -> int:
     raw = os.environ.get(name)
@@ -32,9 +34,53 @@ def _env_list(name: str, default: list[str]) -> list[str]:
     return [p.strip() for p in raw.split(",") if p.strip()]
 
 
-# HTTP mode has no token checks yet (docs/plan.md, 1.4), so anyone who can
-# reach the port can read the data. Until then it only listens here.
+# Without token checks, anyone who can reach the port can read the data, so
+# then the server only listens here.
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _auth_url(name: str) -> tuple[str, AnyHttpUrl]:
+    """The setting as written (issuers are compared exactly) and parsed."""
+    raw = os.environ[name].strip()
+    try:
+        url = AnyHttpUrl(raw)
+    except ValidationError:
+        raise RuntimeError(f"{name} must be a full https:// URL") from None
+    if url.scheme != "https" and (url.host or "").strip("[]") not in _LOCAL_HOSTS:
+        raise RuntimeError(f"{name} must use https, except on localhost")
+    return raw, url
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    """Whose tokens HTTP mode accepts. See auth.py."""
+
+    issuer: str
+    jwks_url: str  # the issuer's public keys
+    resource_url: str  # this server's /mcp address, as clients see it
+    audience: str  # what a token's `aud` must contain
+    host: str  # the Host header clients of resource_url send
+
+    @classmethod
+    def from_env(cls) -> "AuthConfig | None":
+        """None if nothing is set. Setting only part is an error, so that a
+        typo can't quietly turn the checks off."""
+        required = ("MCP_AUTH_ISSUER", "MCP_AUTH_JWKS_URL", "MCP_RESOURCE_URL")
+        audience = os.environ.get("MCP_AUTH_AUDIENCE", "").strip()
+        missing = [name for name in required if not os.environ.get(name, "").strip()]
+        if len(missing) == len(required) and not audience:
+            return None
+        if missing:
+            raise RuntimeError(f"Token checks are only partly set up. Also set {', '.join(missing)}")
+
+        issuer, _ = _auth_url("MCP_AUTH_ISSUER")
+        jwks_url, _ = _auth_url("MCP_AUTH_JWKS_URL")
+        resource_url, parsed = _auth_url("MCP_RESOURCE_URL")
+        default_port = 443 if parsed.scheme == "https" else 80
+        host = parsed.host or ""
+        if parsed.port != default_port:
+            host += f":{parsed.port}"
+        return cls(issuer, jwks_url, resource_url, audience or resource_url, host)
 
 
 @dataclass(frozen=True)
@@ -48,6 +94,7 @@ class TransportConfig:
     # Host header values accepted on /mcp. This doesn't change which address
     # the server listens on.
     allowed_hosts: list[str] = field(default_factory=list)
+    auth: AuthConfig | None = None
 
     @classmethod
     def from_env(cls) -> "TransportConfig":
@@ -57,11 +104,13 @@ class TransportConfig:
         if transport != "http":
             raise RuntimeError(f"MCP_TRANSPORT must be 'stdio' or 'http', not '{transport}'")
 
+        auth = AuthConfig.from_env()
         host = os.environ.get("MCP_HTTP_HOST") or cls.host
-        if host not in _LOCAL_HOSTS:
+        if auth is None and host not in _LOCAL_HOSTS:
             raise RuntimeError(
-                f"MCP_HTTP_HOST is '{host}', but HTTP mode has no token checks yet, so it only "
-                f"listens on localhost: {', '.join(_LOCAL_HOSTS)}"
+                f"MCP_HTTP_HOST is '{host}', but without token checks HTTP mode only listens on "
+                f"localhost ({', '.join(_LOCAL_HOSTS)}). Set MCP_AUTH_ISSUER, MCP_AUTH_JWKS_URL and "
+                "MCP_RESOURCE_URL to turn them on"
             )
 
         try:
@@ -71,8 +120,10 @@ class TransportConfig:
         if not 1 <= port <= 65535:
             raise RuntimeError("MCP_HTTP_PORT must be a number from 1 to 65535")
 
-        local = [f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"]
-        return cls(transport, host, port, _env_list("MCP_ALLOWED_HOSTS", local))
+        hosts = [f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"]
+        if auth:
+            hosts.append(auth.host)
+        return cls(transport, host, port, _env_list("MCP_ALLOWED_HOSTS", hosts), auth)
 
 
 @dataclass(frozen=True)

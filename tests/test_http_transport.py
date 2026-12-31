@@ -1,5 +1,5 @@
-"""HTTP mode without a database: settings, the localhost-only rule, and the
-request checks in front of /mcp.
+"""HTTP mode without a database or tokens: settings, the localhost-only rule,
+and the request checks in front of /mcp. tests/test_auth.py covers tokens.
 
 The app is the real one, built with the same options main() uses, but the
 lifespan's pool setup is stubbed out. tests/test_http_integration.py covers
@@ -8,6 +8,7 @@ real processes against a real Postgres.
 
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
 import httpx2
@@ -44,8 +45,8 @@ INITIALIZE = {
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ("MCP_TRANSPORT", "MCP_HTTP_HOST", "MCP_HTTP_PORT", "MCP_ALLOWED_HOSTS"):
-        monkeypatch.delenv(name, raising=False)
+    for name in [name for name in os.environ if name.startswith("MCP_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture
